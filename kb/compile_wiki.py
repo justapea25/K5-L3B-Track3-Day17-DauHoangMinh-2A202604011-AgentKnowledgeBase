@@ -86,8 +86,26 @@ def page_notes(page: dict) -> dict:
     """Summary, topics (filtered to TOPICS, default ['examples'] for example pages else
     ['getting-started']) and facts (list of str) for one page. Use the fast tier.
     Send the page as 'Title / slug / section / markdown (first ~6000 chars)' plus the topic list."""
-    # Part 4 — TODO: prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics
-    raise NotImplementedError("TODO(Part 4): prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics")
+    topic_list = "\n".join(f"- {t}: {d}" for t, d in TOPICS.items())
+    prompt = (f"Topic ids:\n{topic_list}\n\n"
+              f"Title: {page['title']}\nSlug: {page['slug']}\nSection: {page.get('section', '')}\n\n"
+              f"Markdown:\n{page['markdown'][:6000]}")
+    data = llm.parse_json(llm.chat(prompt, system=NOTES_SYSTEM, tier="fast", max_tokens=900), default={})
+    if not isinstance(data, dict):
+        data = {}
+    raw_topics = data.get("topics") or []
+    if isinstance(raw_topics, str):
+        raw_topics = [raw_topics]
+    topics = list(dict.fromkeys(str(t).strip().lower() for t in raw_topics if str(t).strip().lower() in TOPICS))[:3]
+    if not topics:
+        is_example = page.get("section") == "examples" or page["slug"].startswith("examples")
+        topics = ["examples"] if is_example else ["getting-started"]
+    facts = data.get("facts") or []
+    if isinstance(facts, str):
+        facts = [facts]
+    facts = [str(f).strip() for f in facts if str(f).strip()][:10]
+    summary = str(data.get("summary") or page["title"]).strip()
+    return {"summary": summary, "topics": topics, "facts": facts}
 
 
 def enrich(pages: list[dict]) -> dict[str, dict]:
@@ -115,8 +133,30 @@ def find_near_duplicates(pages: list[dict], threshold: float = 0.5) -> dict[str,
     (so timeline-js-* wins over timeline-react-*). Compare only pages from different sections
     to keep it fast. Never map a canonical page to something else.
     """
-    # Part 4 — TODO: pairwise Jaccard on shingles across sections
-    raise NotImplementedError("TODO(Part 4): pairwise Jaccard on shingles across sections")
+    sh = {p["slug"]: shingles(p["markdown"]) for p in pages}
+    sec = {p["slug"]: p.get("section", "") for p in pages}
+    slugs = sorted(sh)
+    pairs = []
+    for i, a in enumerate(slugs):
+        for b in slugs[i + 1:]:
+            if sec[a] == sec[b] or not sh[a] or not sh[b]:
+                continue
+            jac = len(sh[a] & sh[b]) / len(sh[a] | sh[b])
+            if jac >= threshold:
+                pairs.append((a, b, jac))
+    # strongest matches first, so each duplicate maps to its closest canonical
+    pairs.sort(key=lambda x: (-x[2], x[0], x[1]))
+    dup: dict[str, str] = {}
+    canonical: set[str] = set()
+    for a, b, _ in pairs:                          # a < b: a is the canonical candidate
+        if b in dup or b in canonical:
+            continue
+        root = dup.get(a, a)
+        if root == b:
+            continue
+        dup[b] = root
+        canonical.add(root)
+    return dup
 
 
 # ------------------------------------------------------------------ 3. compile
@@ -127,8 +167,23 @@ def compile_topic(topic: str, member_facts: list[tuple[str, str]], related_facts
     member_facts / related_facts: [(slug, fact)]. Related facts come from pages NOT tagged with this
     topic; they are what lets the compiler notice cross-page conflicts. duplicates: [(dup, canonical)].
     """
-    # Part 4 — TODO: format the facts by source, call the strong model
-    raise NotImplementedError("TODO(Part 4): format the facts by source, call the strong model")
+    def fmt(facts: list[tuple[str, str]]) -> str:
+        by_src: dict[str, list[str]] = defaultdict(list)
+        for slug, fact in facts:
+            by_src[slug].append(fact)
+        return "\n".join(f"[{slug}] {f}" for slug in sorted(by_src) for f in by_src[slug]) or "(none)"
+
+    dup_text = "\n".join(f"- [{d}] is a near-duplicate of [{c}] (facts were taken from the canonical page)"
+                         for d, c in duplicates) or "(none)"
+    prompt = (f"Topic id: {topic}\nTopic scope: {TOPICS.get(topic, topic)}\n\n"
+              f"Facts from pages tagged with this topic:\n{fmt(member_facts)}\n\n"
+              f"Related facts from OTHER pages (use them to spot cross-page conflicts):\n{fmt(related_facts)}\n\n"
+              f"Near-duplicate pages:\n{dup_text}\n\n"
+              "Write the article now. Remember: every bullet ends with [slug] sources, and any disagreement "
+              "between two different pages becomes a line starting with \"- CONFLICT:\".")
+    # Long topics need room: thinking tokens count against max_tokens, and 2000 cut most articles
+    # off before their "Conflicts" section.
+    return llm.chat(prompt, system=COMPILE_SYSTEM, tier="strong", max_tokens=8000).strip()
 
 
 def build(limit: int | None = None) -> dict:
@@ -150,8 +205,7 @@ def build(limit: int | None = None) -> dict:
     jobs = []
     for topic, slugs in sorted(by_topic.items()):
         members = [(s, f) for s in slugs if s not in dup for f in notes[s]["facts"]]
-        query = tokenize(TOPICS[topic] + " " + " ".join(f for _, f in members)[:1500])
-        related = [all_facts[i] for i, _ in fact_index.top(query, 40) if all_facts[i][0] not in slugs][:15]
+        related = _related_facts(topic, members, slugs, all_facts, fact_index)
         dups = [(d, c) for d, c in dup.items() if d in slugs or c in slugs]
         jobs.append((topic, members, related, dups))
     print(f"  compiling {len(jobs)} topic articles ...")
@@ -182,6 +236,29 @@ def build(limit: int | None = None) -> dict:
     else:
         _save_index_cost("wiki", stats)
     return stats
+
+
+def _related_facts(topic: str, members: list[tuple[str, str]], slugs: list[str], all_facts: list[tuple[str, str]],
+                   fact_index: BM25, per_fact: int = 2, limit: int = 30) -> list[tuple[str, str]]:
+    """Facts from pages NOT tagged with the topic that are closest to the topic's facts.
+
+    One BM25 query per member fact (not one query for the whole topic): a single concatenated
+    query is truncated and dominated by the first pages, so a claim deep in a big topic (e.g. the
+    PDF part of `export`) never meets the contradicting fact on another page."""
+    member_slugs = set(slugs)
+    best: dict[int, float] = {}
+    queries = [TOPICS[topic]] + [f for _, f in members]
+    for q in queries:
+        found = 0
+        for i, score in fact_index.top(tokenize(q), 20):
+            if all_facts[i][0] in member_slugs:
+                continue
+            best[i] = max(best.get(i, 0.0), score)
+            found += 1
+            if found >= per_fact:
+                break
+    ranked = sorted(best, key=lambda i: -best[i])[:limit]
+    return [all_facts[i] for i in ranked]
 
 
 def _save_index_cost(name: str, stats: dict) -> None:

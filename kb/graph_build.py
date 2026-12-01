@@ -82,8 +82,36 @@ def deterministic_layer(g: nx.MultiDiGraph, pages: list[dict]) -> None:
     Edge attributes: relation, layer="deterministic", source=<page slug or "api">.
     Only add NEXT / LINKS_TO edges to pages that exist in `pages`.
     """
-    # Part 5 — TODO: nodes + IN_SECTION, NEXT, LINKS_TO, MENTIONS, MEMBER_OF
-    raise NotImplementedError("TODO(Part 5): nodes + IN_SECTION, NEXT, LINKS_TO, MENTIONS, MEMBER_OF")
+    known = {p["slug"] for p in pages}
+    det = {"layer": "deterministic"}
+    for p in pages:
+        g.add_node(f"page:{p['slug']}", type="Page", label=p["title"], title=p["title"],
+                   section=p.get("section", ""))
+    for p in pages:
+        pid, slug = f"page:{p['slug']}", p["slug"]
+        section = p.get("section") or ""
+        if section:
+            sid = f"section:{section}"
+            if sid not in g:
+                g.add_node(sid, type="Section", label=section)
+            g.add_edge(pid, sid, relation="IN_SECTION", source=slug, **det)
+        nxt = p.get("next")
+        if nxt and nxt in known and nxt != slug:
+            g.add_edge(pid, f"page:{nxt}", relation="NEXT", source=slug, **det)
+        for target in dict.fromkeys(p.get("links") or []):
+            if target in known and target != slug:
+                g.add_edge(pid, f"page:{target}", relation="LINKS_TO", source=slug, **det)
+        for sym in dict.fromkeys(p.get("symbols") or []):
+            sym_id = f"sym:{sym}"
+            if sym_id not in g:
+                g.add_node(sym_id, type="Symbol", label=sym)
+                if "." in sym:
+                    obj = sym.split(".")[0]
+                    obj_id = f"obj:{obj}"
+                    if obj_id not in g:
+                        g.add_node(obj_id, type="Object", label=obj)
+                    g.add_edge(sym_id, obj_id, relation="MEMBER_OF", source="api", **det)
+            g.add_edge(pid, sym_id, relation="MENTIONS", source=slug, **det)
 
 
 # ------------------------------------------------------------------ (b) layer
@@ -91,8 +119,54 @@ def extract_triples(page: dict) -> list[dict]:
     """Call the strong model with EXTRACT_SYSTEM on one page and return only VALID triples:
     relation in RELATIONS, non-empty head/tail, evidence_ok(...) True. Unknown types become
     "Feature". Add "source": page slug to every triple."""
-    # Part 5 — TODO: prompt, parse a JSON array, validate against the ontology + evidence
-    raise NotImplementedError("TODO(Part 5): prompt, parse a JSON array, validate against the ontology + evidence")
+    prompt = (f"Title: {page['title']}\nSlug: {page['slug']}\nSection: {page.get('section', '')}\n\n"
+              f"Page:\n{page['markdown'][:9000]}")
+    data = llm.parse_json(llm.chat(prompt, system=EXTRACT_SYSTEM, tier="strong", max_tokens=2000), default=None)
+    if data is None:                               # unparseable, usually cut off at max_tokens: retry with room
+        data = llm.parse_json(llm.chat(prompt, system=EXTRACT_SYSTEM, tier="strong", max_tokens=6000), default=[])
+    if isinstance(data, dict):                     # {"triples": [...]} or a single triple
+        data = data.get("triples", [data])
+    if not isinstance(data, list):
+        data = []
+    out, stats = [], Counter(raw=len(data))
+    for t in data:
+        if not isinstance(t, dict):
+            stats["bad_format"] += 1
+            continue
+        head, tail = str(t.get("head") or "").strip(), str(t.get("tail") or "").strip()
+        rel = str(t.get("relation") or "").strip().upper()
+        evidence = str(t.get("evidence") or "").strip()
+        if rel not in RELATIONS or not head or not tail:
+            stats["bad_ontology"] += 1
+            continue
+        if not evidence_ok(evidence, page["markdown"]):
+            stats["bad_evidence"] += 1
+            continue
+        types = []
+        for key in ("head_type", "tail_type"):
+            typ = str(t.get(key) or "").strip()
+            typ = next((e for e in ENTITY_TYPES if e.lower() == typ.lower()), None)
+            if typ is None:
+                stats["type_fixed"] += 1
+                typ = "Feature"
+            types.append(typ)
+        out.append({"head": head, "head_type": types[0], "relation": rel, "tail": tail,
+                    "tail_type": types[1], "evidence": evidence, "source": page["slug"]})
+    stats["kept"] = len(out)
+    _log_extraction(page["slug"], stats)
+    return out
+
+
+REJECT_FILE = config.OUT / "triple_stats.jsonl"
+
+
+def _log_extraction(slug: str, stats: Counter) -> None:
+    """Per-page validation counts for Checkpoint 5 (skipped under the offline stub)."""
+    import os
+    if os.getenv("LLM_PROVIDER", config.LLM_PROVIDER).lower() == "stub":
+        return
+    with llm._lock, REJECT_FILE.open("a") as f:
+        f.write(json.dumps({"source": slug, **stats}) + "\n")
 
 
 def llm_layer(g: nx.MultiDiGraph, pages: list[dict]) -> list[dict]:
@@ -138,8 +212,32 @@ def derived_layer(g: nx.MultiDiGraph, min_shared: int = 2) -> None:
         neighbours; attribute weight = number shared.
     Use layer="derived".
     """
-    # Part 5 — TODO: MENTIONED_IN from llm edges, RELATED from shared neighbours
-    raise NotImplementedError("TODO(Part 5): MENTIONED_IN from llm edges, RELATED from shared neighbours")
+    # 1) MENTIONED_IN: every endpoint of an llm edge -> the page it was extracted from
+    pairs = set()
+    for u, v, d in list(g.edges(data=True)):
+        if d.get("layer") != "llm":
+            continue
+        page = f"page:{d.get('source')}"
+        if page not in g:
+            continue
+        for n in (u, v):
+            if (n, page) not in pairs:
+                pairs.add((n, page))
+                g.add_edge(n, page, relation="MENTIONED_IN", layer="derived", source=d.get("source"))
+    # 2) concepts per page: MENTIONS targets + MENTIONED_IN sources
+    concepts: dict[str, set[str]] = defaultdict(set)
+    for u, v, d in g.edges(data=True):
+        if d.get("relation") == "MENTIONS" and u.startswith("page:"):
+            concepts[u].add(v)
+        elif d.get("relation") == "MENTIONED_IN" and v.startswith("page:"):
+            concepts[v].add(u)
+    pages = sorted(concepts)
+    for i, a in enumerate(pages):
+        for b in pages[i + 1:]:
+            w = len(concepts[a] & concepts[b])
+            if w >= min_shared:
+                g.add_edge(a, b, relation="RELATED", layer="derived", weight=w, source="derived")
+                g.add_edge(b, a, relation="RELATED", layer="derived", weight=w, source="derived")
 
 
 # --------------------------------------------------------- stretch: similar layer
@@ -153,8 +251,29 @@ def similar_layer(g: nx.MultiDiGraph, min_jaccard: float = 0.5, min_pages: int =
     Returns the number of similar pairs (each pair adds two edges).
     Only runs with `python -m kb.graph_build --similar`, so the default graph stays unchanged.
     """
-    # Part 5 — TODO: (stretch) Jaccard of the page sets of same-type concepts
-    raise NotImplementedError("TODO(Part 5): (stretch) Jaccard of the page sets of same-type concepts")
+    pages_of: dict[str, set[str]] = defaultdict(set)
+    for u, v, d in g.edges(data=True):
+        if d.get("relation") == "MENTIONS":
+            pages_of[v].add(u)
+        elif d.get("relation") == "MENTIONED_IN":
+            pages_of[u].add(v)
+    groups: dict[str, list[str]] = defaultdict(list)
+    for n, ps in pages_of.items():
+        typ = g.nodes[n].get("type")
+        if typ not in ("Page", "Section", "Object") and len(ps) >= min_pages:
+            groups[typ].append(n)
+    n_pairs = 0
+    for typ, nodes in groups.items():
+        nodes.sort()
+        for i, a in enumerate(nodes):
+            for b in nodes[i + 1:]:
+                jac = len(pages_of[a] & pages_of[b]) / len(pages_of[a] | pages_of[b])
+                if jac >= min_jaccard:
+                    w = round(jac, 2)
+                    g.add_edge(a, b, relation="SIMILAR_TO", layer="similar", weight=w, source="similar")
+                    g.add_edge(b, a, relation="SIMILAR_TO", layer="similar", weight=w, source="similar")
+                    n_pairs += 1
+    return n_pairs
 
 
 # ------------------------------------------------------------------- build
