@@ -103,11 +103,17 @@ Chi phí index wiki: 132 lời gọi, 321 079 token vào / 140 884 token ra, 1,1
 
 1. Flat và agentic thắng gần hết các loại câu, vì câu hỏi thường có tên API cụ thể nên BM25 tìm rất trúng. Agentic thắng aggregation: ở q07 nó tự search thêm `Graph.betweenness` nên đủ cả ba độ đo, còn flat bỏ sót. Wiki chỉ thắng conflict (q11). Trên nhóm câu khó, graph được 69%, hybrid 81%, flat 88%, nên graph không thắng.
 2. Recall không giải thích được accuracy. Wiki có recall cao nhất (98%) nhưng accuracy chỉ 70%, với 11 câu recall 1,0 mà vẫn sai hoặc thiếu. Lý do là bài wiki chỉ tóm tắt, chi tiết bị mất (ở q04, bài `combos` không còn nhắc "lens/grid"). Flat cũng có q11 recall 1,0 mà vẫn chỉ được 0,5.
-3. Điểm hoà vốn tính theo `chi phí index ≤ N × (cost/q flat − cost/q hệ thống)`. Wiki (0,0092) và graph (0,0116) đều đắt hơn flat (0,0054) mỗi câu, vì context dài hơn. Hiệu số âm nên không bao giờ hoà vốn so với flat. So với cách nhồi cả corpus vào prompt (ước tính khoảng 0,22 USD/câu, em chưa đo), wiki hoà vốn sau khoảng 5 câu và graph sau khoảng 7 câu.
+3. Điểm hoà vốn tính theo `chi phí index ≤ N × (cost/q flat − cost/q hệ thống)`. Wiki (0,0092) và graph (0,0116) đều đắt hơn flat (0,0054) mỗi câu, vì context dài hơn. Hiệu số âm nên không bao giờ hoà vốn so với flat. So với cách nhồi cả corpus vào prompt thì khác. Corpus khoảng 444 000 ký tự, tức khoảng 111 000 token (lab ước tính 4 ký tự ≈ 1 token), nên mỗi câu tốn khoảng 111 000 × 2 USD / 1M ≈ 0,22 USD tiền token vào của Sonnet. Khi đó wiki hoà vốn sau 1,10 / (0,22 − 0,0092) ≈ 5 câu, còn graph sau 1,47 / (0,22 − 0,0116) ≈ 7 câu.
 4. Em kiểm tra tay 5 câu (flat-q11, graph-q14, wiki-q21, graph-q03, hybrid-q17) và đồng ý với judge 5/5. Judge cùng model với generator nên có thể ưu ái cách viết của chính nó và thích câu dài. 5 câu em chọn đều là câu bị trừ điểm, nên em chưa kiểm được trường hợp judge chấm quá rộng tay.
 5. Bootstrap 1000 lần (CI 95% của hiệu accuracy): agentic − flat = +2 [0; +6], graph − flat = −8 [−18; 0], wiki − flat = −24 [−40; −8]. Chỉ có wiki kém flat là chắc chắn. Các chênh lệch dưới khoảng 10 điểm % chưa đủ bằng chứng.
 
 Giới hạn: chỉ 25 câu (conflict có 1 câu), mỗi hệ thống chạy một lần, judge cùng model với generator, giá token là giá niêm yết của Anthropic.
+
+## Bonus: Global summaries
+
+Em làm thêm global search theo kiểu GraphRAG (`kb/global_rag.py`). Đầu tiên em chia knowledge graph thành 28 cộng đồng bằng `louvain_communities` (bỏ các cạnh cấu trúc, cạnh LLM tính trọng số 2, `resolution=1.5`, vì 1.0 cho ra một cụm 199 node quá rộng). Sau đó Sonnet viết một bản tóm tắt có trích `[slug]` cho mỗi cộng đồng. Khi có câu hỏi, em lấy 5 bản tóm tắt khớp nhất theo BM25 làm context. Chi phí index thêm 28 lời gọi, 0,48 USD.
+
+Trên 2 câu aggregation, global được 50%. Ở q07 global được 1 điểm (flat chỉ 0,5), vì cộng đồng "Graph Centrality" gom đủ cả năm độ đo vào một bản tóm tắt, đúng kiểu câu hỏi tổng hợp mà global search mạnh. Ở q21 global bị 0 điểm: danh sách ngôn ngữ WebGL không hỗ trợ có trong trang gốc, nhưng không thành triple nào vì ontology không có quan hệ phù hợp. Vì vậy thông tin này không vào được bản tóm tắt nào. Trên cả 25 câu, global chỉ đạt 54% với 0,0146 USD/câu, đắt nhất trong các hệ thống. Recall 100% của nó không có ý nghĩa nhiều, vì mỗi lần trả lời context trích trung bình 29 trang. Em rút ra là tóm tắt cộng đồng chỉ giữ được những gì đã đi vào graph, nên nó hợp để bổ sung cho câu hỏi tổng hợp chứ không thay được flat.
 
 ## 8. Khuyến nghị
 

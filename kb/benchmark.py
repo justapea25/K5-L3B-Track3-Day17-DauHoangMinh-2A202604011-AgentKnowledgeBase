@@ -24,8 +24,9 @@ ABSTAIN = "the documentation does not cover this"
 
 
 def _systems() -> dict:
-    from . import agentic_rag, compile_wiki, flat_rag, graph_rag
+    from . import agentic_rag, compile_wiki, flat_rag, global_rag, graph_rag
     return {
+        "global": global_rag.answer,                   # bonus: community summaries (global search)
         "closed_book": flat_rag.closed_book,
         "flat": flat_rag.answer,
         "agentic": agentic_rag.answer,
@@ -171,7 +172,7 @@ def report() -> str:
     by_sys = defaultdict(list)
     for r in latest.values():
         by_sys[r["system"]].append(r)
-    order = [s for s in ["closed_book", "flat", "agentic", "wiki", "graph", "hybrid"] if s in by_sys]
+    order = [s for s in ["closed_book", "flat", "agentic", "wiki", "graph", "hybrid", "global"] if s in by_sys]
     types = sorted({r["type"] for r in latest.values()})
     lines = ["# Benchmark results", "",
              f"{len({r['id'] for r in latest.values()})} questions · generator = MODEL_STRONG "
