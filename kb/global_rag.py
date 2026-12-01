@@ -2,7 +2,7 @@
 
 Local GraphRAG (graph_rag.py) starts from the entities a question names and walks a few hops.
 Questions that ask about the corpus as a whole ("which measures...", "name five languages...")
-name no single entity."
+name no single entity.
 """
 from __future__ import annotations
 

@@ -113,7 +113,9 @@ Giới hạn: chỉ 25 câu (conflict có 1 câu), mỗi hệ thống chạy m�
 
 Em làm thêm global search theo kiểu GraphRAG (`kb/global_rag.py`). Đầu tiên em chia knowledge graph thành 28 cộng đồng bằng `louvain_communities` (bỏ các cạnh cấu trúc, cạnh LLM tính trọng số 2, `resolution=1.5`, vì 1.0 cho ra một cụm 199 node quá rộng). Sau đó Sonnet viết một bản tóm tắt có trích `[slug]` cho mỗi cộng đồng. Khi có câu hỏi, em lấy 5 bản tóm tắt khớp nhất theo BM25 làm context. Chi phí index thêm 28 lời gọi, 0,48 USD.
 
-Trên 2 câu aggregation, global được 50%. Ở q07 global được 1 điểm (flat chỉ 0,5), vì cộng đồng "Graph Centrality" gom đủ cả năm độ đo vào một bản tóm tắt, đúng kiểu câu hỏi tổng hợp mà global search mạnh. Ở q21 global bị 0 điểm: danh sách ngôn ngữ WebGL không hỗ trợ có trong trang gốc, nhưng không thành triple nào vì ontology không có quan hệ phù hợp. Vì vậy thông tin này không vào được bản tóm tắt nào. Trên cả 25 câu, global chỉ đạt 54% với 0,0146 USD/câu, đắt nhất trong các hệ thống. Recall 100% của nó không có ý nghĩa nhiều, vì mỗi lần trả lời context trích trung bình 29 trang. Em rút ra là tóm tắt cộng đồng chỉ giữ được những gì đã đi vào graph, nên nó hợp để bổ sung cho câu hỏi tổng hợp chứ không thay được flat.
+Trên 2 câu aggregation, global được 50%. Ở q07 global được 1 điểm (flat chỉ 0,5), vì cộng đồng "Graph Centrality" tóm tắt cả năm độ đo centrality trong một chỗ, trong đó có đủ ba độ đo mà q07 hỏi (betweenness, PageRank, eigencentrality) kèm thông tin về hướng link, đúng kiểu câu hỏi tổng hợp mà global search mạnh. Ở q21 global bị 0 điểm: danh sách ngôn ngữ WebGL không hỗ trợ có trong trang gốc, nhưng không thành triple nào vì ontology không có quan hệ phù hợp. Vì vậy thông tin này không vào được bản tóm tắt nào.
+
+Trên cả 25 câu, global chỉ đạt 54% với 0,0146 USD/câu, đắt nhất trong các hệ thống. Recall 100% của nó không có ý nghĩa nhiều, vì mỗi lần trả lời context trích trung bình 29 trang. Em rút ra là tóm tắt cộng đồng chỉ giữ được những gì đã đi vào graph, nên nó hợp để bổ sung cho câu hỏi tổng hợp chứ không thay được flat.
 
 ## 8. Khuyến nghị
 
